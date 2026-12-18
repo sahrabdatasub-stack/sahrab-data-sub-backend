@@ -1,5 +1,5 @@
 
-const MELE_DATA_BASE_URL = "https://api.meledata.ng/api/v1/developer";
+const DEFAULT_MELE_BASE_URL = "https://api.meledata.ng/api/v1/developer";
 const REQUEST_TIMEOUT_MS = 20000;
 
 class MeleDataError extends Error {
@@ -12,7 +12,7 @@ class MeleDataError extends Error {
 }
 
 function getApiKey() {
-  const apiKey = process.env.MELE_DATA_API_KEY;
+  const apiKey = process.env.MELE_API_KEY || process.env.MELE_DATA_API_KEY;
 
   if (typeof apiKey !== "string" || !apiKey.trim()) {
     throw new MeleDataError(
@@ -25,6 +25,10 @@ function getApiKey() {
   return apiKey.trim();
 }
 
+function getBaseUrl() {
+  return (process.env.MELE_BASE_URL || DEFAULT_MELE_BASE_URL).replace(/\/+$/, "");
+}
+
 async function meleRequest(path, options = {}, fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== "function") {
     throw new MeleDataError(
@@ -34,14 +38,18 @@ async function meleRequest(path, options = {}, fetchImpl = globalThis.fetch) {
     );
   }
 
+  const apiKey = getApiKey();
   let response;
 
   try {
-    response = await fetchImpl(`${MELE_DATA_BASE_URL}${path}`, {
+    response = await fetchImpl(`${getBaseUrl()}${path}`, {
       ...options,
       headers: {
-        Authorization: `Token ${getApiKey()}`,
+        Authorization: `Token ${apiKey}`,
         Accept: "application/json",
+        ...(process.env.MELE_SECRET
+          ? { "X-API-Secret": process.env.MELE_SECRET }
+          : {}),
         ...(options.body ? { "Content-Type": "application/json" } : {}),
         ...(options.headers || {})
       },
@@ -209,6 +217,48 @@ async function getWalletBalance(fetchImpl) {
   };
 }
 
+async function getPlans(network, fetchImpl) {
+  try {
+    return await getDataPlans(network, fetchImpl);
+  } catch (error) {
+    console.error("MELE plan catalog unavailable:", error.code || "MELE_ERROR");
+    return [];
+  }
+}
+
+async function buyAirtime({
+  phone,
+  network,
+  amount,
+  requestId
+}, fetchImpl) {
+  const normalizedNetwork = validateNetwork(network);
+  if (!/^0[789][01]\d{8}$/.test(String(phone))) {
+    throw new MeleDataError("Invalid Nigerian phone number.", "INVALID_PHONE", 400);
+  }
+  if (!Number.isSafeInteger(amount) || amount <= 0 ||
+      !String(requestId || "").trim()) {
+    throw new MeleDataError(
+      "Invalid airtime amount or transaction reference.",
+      "INVALID_PURCHASE_REQUEST",
+      400
+    );
+  }
+  return meleRequest(
+    "/airtime",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        phone: String(phone),
+        network: normalizedNetwork.toUpperCase(),
+        amount,
+        "request-id": String(requestId)
+      })
+    },
+    fetchImpl
+  );
+}
+
 async function getDataPlans(network, fetchImpl) {
   const normalizedNetwork = network
     ? validateNetwork(network)
@@ -230,6 +280,10 @@ async function getDataPlans(network, fetchImpl) {
       plan => !normalizedNetwork ||
       plan.network === normalizedNetwork
     );
+}
+
+async function buyData(payload, fetchImpl) {
+  return purchaseData(payload, fetchImpl);
 }
 
 async function purchaseData({
@@ -291,7 +345,7 @@ async function getDataStatus(reference, fetchImpl) {
 }
 
 module.exports = {
-  MELE_DATA_BASE_URL,
+  MELE_DATA_BASE_URL: DEFAULT_MELE_BASE_URL,
   REQUEST_TIMEOUT_MS,
   MeleDataError,
   getApiKey,
@@ -300,6 +354,10 @@ module.exports = {
   validateNetwork,
   normalizeNairaPrice,
   normalizePlan,
+  getPlans,
+  buyData,
+  buyAirtime,
+  getBalance: getWalletBalance,
   getWalletBalance,
   getDataPlans,
   purchaseData,

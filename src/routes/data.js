@@ -3,14 +3,26 @@ const express = require("express");
 const crypto = require("node:crypto");
 const pool = require("../config/database");
 const authenticateToken = require("../middleware/auth");
+const { verifyPinWithLock } = require("../services/accountSecurity");
+const { settleSaleCommission } = require("../services/commissions");
+const {
+  dispatchNotification,
+  dispatchDashboardUpdate
+} = require("../services/notifications");
+const {
+  calculateQuote,
+  getDataProfitRates,
+  DataPricingError
+} = require("../services/dataPricing");
 
 const {
+  getPlans,
   getDataPlans,
   purchaseData,
   getDataStatus,
   normalizeNetwork,
   MeleDataError
-} = require("../meleData");
+} = require("../services/meleData");
 
 const router = express.Router();
 
@@ -26,43 +38,6 @@ function normalizePhone(value) {
   if (/^\+234[789][01]\d{8}$/.test(phone)) return `0${phone.slice(4)}`;
 
   return null;
-}
-
-function calculateQuote(plan) {
-  const rates = {
-    mtn: 10,
-    airtel: 10,
-    glo: 12,
-    "9mobile": 12
-  };
-
-  const network = normalizeNetwork(plan.network);
-  const rate = rates[network];
-
-  const supplierKobo = Number(plan.supplier_price_kobo);
-
-  if (
-    !network ||
-    rate === undefined ||
-    !Number.isSafeInteger(supplierKobo) ||
-    supplierKobo <= 0
-  ) {
-    return null;
-  }
-
-  const sellingKobo = Math.ceil(
-    supplierKobo * (100 + rate) / 100
-  );
-
-  return {
-    plan_id: String(plan.plan_id),
-    plan_name: plan.plan_name,
-    network,
-    supplier_price_kobo: supplierKobo,
-    profit_percent: rate,
-    selling_price_kobo: sellingKobo,
-    company_profit_kobo: sellingKobo - supplierKobo
-  };
 }
 
 function getSupplierStatus(body) {
@@ -92,26 +67,81 @@ function getSupplierStatus(body) {
 }
 
 async function markPurchaseSuccessful(transactionId, supplierResponse) {
-  await pool.query(
-    `UPDATE transactions
-     SET status = 'SUCCESSFUL',
-         updated_at = NOW(),
-         metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
-     WHERE id = $1
-       AND status = 'PENDING'`,
-    [
+  const client = await pool.connect();
+  let transitioned = false;
+  let transaction;
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      `SELECT id, user_id, status, metadata
+       FROM transactions
+       WHERE id = $1
+       FOR UPDATE`,
+      [transactionId]
+    );
+    transaction = result.rows[0];
+    if (!transaction) {
+      await client.query("ROLLBACK");
+      return "UNKNOWN";
+    }
+    if (transaction.status !== "PENDING") {
+      await client.query("COMMIT");
+      return transaction.status;
+    }
+
+    await client.query(
+      `UPDATE transactions
+       SET status = 'SUCCESSFUL',
+           updated_at = NOW(),
+           metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+       WHERE id = $1`,
+      [
+        transactionId,
+        JSON.stringify({
+          supplier_confirmed: true,
+          supplier_reference:
+            supplierResponse?.data?.reference ??
+            supplierResponse?.reference ??
+            null,
+          supplier_status: "success",
+          settled_at: new Date().toISOString()
+        })
+      ]
+    );
+    await settleSaleCommission(
+      client,
       transactionId,
-      JSON.stringify({
-        supplier_confirmed: true,
-        supplier_reference:
-          supplierResponse?.data?.reference ??
-          supplierResponse?.reference ??
-          null,
-        supplier_status: "success",
-        settled_at: new Date().toISOString()
-      })
-    ]
-  );
+      transaction.user_id,
+      transaction.metadata?.company_profit_kobo ?? 0
+    );
+    await client.query("COMMIT");
+    transitioned = true;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  if (transitioned) {
+    const metadata = transaction.metadata || {};
+    const network = String(metadata.network || "").toUpperCase();
+    const plan = String(metadata.plan_name || "data");
+    dispatchNotification(
+      pool,
+      transaction.user_id,
+      "data_purchase",
+      "Data purchase successful",
+      `Your ${network ? `${network} ` : ""}${plan} delivered`,
+      { type: "DATA_PURCHASE_SUCCESS", transaction_id: transactionId }
+    );
+    dispatchDashboardUpdate(pool, transaction.user_id, {
+      type: "DASHBOARD_UPDATE",
+      event: "DATA_PURCHASE_SUCCESS",
+      transaction_id: transactionId
+    });
+  }
+  return "SUCCESSFUL";
 }
 
 async function refundDataPurchase(transactionId, reason) {
@@ -260,7 +290,7 @@ async function refundDataPurchase(transactionId, reason) {
 }
 
 // GET DATA PLANS
-router.get("/plans", authenticateToken, async (req, res) => {
+router.get("/plans", async (req, res) => {
   try {
     const network = req.query.network
       ? normalizeNetwork(req.query.network)
@@ -273,12 +303,16 @@ router.get("/plans", authenticateToken, async (req, res) => {
       });
     }
 
-    const plans = await getDataPlans(network || undefined);
+    const plans = await getPlans(network || undefined);
+    if (!plans.length) {
+      return res.json({ success: true, plans: [] });
+    }
+    const rates = await getDataProfitRates(pool);
 
     const availablePlans = plans
       .filter(plan => plan.is_active !== false)
       .map(plan => {
-        const quote = calculateQuote(plan);
+        const quote = calculateQuote(plan, rates);
 
         if (!quote) return null;
 
@@ -300,11 +334,7 @@ router.get("/plans", authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error("MELE plans error:", error.message);
-
-    return res.status(502).json({
-      success: false,
-      message: "Unable to retrieve data plans."
-    });
+    return res.json({ success: true, plans: [] });
   }
 });
 
@@ -320,7 +350,10 @@ router.get("/quote/:plan_id", authenticateToken, async (req, res) => {
       });
     }
 
-    const plans = await getDataPlans();
+    const [plans, rates] = await Promise.all([
+      getDataPlans(),
+      getDataProfitRates(pool)
+    ]);
 
     const plan = plans.find(
       item => String(item.plan_id) === planId
@@ -333,7 +366,7 @@ router.get("/quote/:plan_id", authenticateToken, async (req, res) => {
       });
     }
 
-    const quote = calculateQuote(plan);
+    const quote = calculateQuote(plan, rates);
 
     if (!quote) {
       return res.status(422).json({
@@ -354,10 +387,11 @@ router.get("/quote/:plan_id", authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error("MELE quote error:", error.message);
-
-    return res.status(502).json({
+    return res.status(error.status || 502).json({
       success: false,
-      message: "Unable to calculate data quote."
+      message: error instanceof DataPricingError
+        ? error.message
+        : "Unable to calculate data quote."
     });
   }
 });
@@ -402,7 +436,10 @@ router.post("/purchase", authenticateToken, async (req, res) => {
       });
     }
 
-    const plans = await getDataPlans();
+    const [plans, rates] = await Promise.all([
+      getDataPlans(),
+      getDataProfitRates(pool)
+    ]);
 
     const plan = plans.find(
       item => String(item.plan_id) === planId
@@ -415,7 +452,7 @@ router.post("/purchase", authenticateToken, async (req, res) => {
       });
     }
 
-    const quote = calculateQuote(plan);
+    const quote = calculateQuote(plan, rates);
 
     if (!quote) {
       return res.status(422).json({
@@ -467,9 +504,10 @@ router.post("/purchase", authenticateToken, async (req, res) => {
       }
 
       const walletResult = await client.query(
-        `SELECT id, balance_kobo
-         FROM wallets
-         WHERE user_id = $1
+        `SELECT w.id, w.balance_kobo
+         FROM wallets w
+         JOIN users u ON u.id=w.user_id
+         WHERE w.user_id=$1
          FOR UPDATE`,
         [req.user.id]
       );
@@ -484,6 +522,24 @@ router.post("/purchase", authenticateToken, async (req, res) => {
       }
 
       const wallet = walletResult.rows[0];
+      const verification = await verifyPinWithLock(
+        client,
+        req.user.id,
+        req.body?.transaction_pin,
+        { required: true }
+      );
+      if (!verification.valid) {
+        await client.query("COMMIT");
+        return res.status(403).json({
+          success: false,
+          message: verification.code === "PIN_LOCKED"
+            ? "Transaction PIN is temporarily locked."
+            : verification.code === "PIN_NOT_SET"
+              ? "Set a transaction PIN before making a purchase."
+              : "Valid transaction PIN is required."
+        });
+      }
+
       const balance = Number(wallet.balance_kobo);
       const amount = quote.selling_price_kobo;
 
@@ -595,13 +651,34 @@ router.post("/purchase", authenticateToken, async (req, res) => {
     const supplierStatus = getSupplierStatus(supplierResponse);
 
     if (supplierStatus === "success") {
-      await markPurchaseSuccessful(transactionId, supplierResponse);
+      const finalStatus = await markPurchaseSuccessful(
+        transactionId,
+        supplierResponse
+      );
 
-      return res.json({
-        success: true,
-        status: "SUCCESSFUL",
+      if (finalStatus === "SUCCESSFUL") {
+        return res.json({
+          success: true,
+          status: "SUCCESSFUL",
+          reference: transactionReference,
+          message: "Data purchase successful."
+        });
+      }
+
+      if (finalStatus === "FAILED") {
+        return res.status(502).json({
+          success: false,
+          status: "FAILED",
+          reference: transactionReference,
+          message: "Data purchase was not successful. Please check your wallet history."
+        });
+      }
+
+      return res.status(202).json({
+        success: false,
+        status: "PENDING",
         reference: transactionReference,
-        message: "Data purchase successful."
+        message: "Purchase is being verified. Do not submit it again."
       });
     }
 
@@ -630,10 +707,11 @@ router.post("/purchase", authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error("Data purchase error:", error.message);
-
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Unable to process data purchase."
+      message: error instanceof DataPricingError
+        ? error.message
+        : "Unable to process data purchase."
     });
   }
 });

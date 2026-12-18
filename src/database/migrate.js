@@ -12,4 +12,13 @@ async function migrate() {
   console.log("SAHRAB DATA SUB database migration successful.");
 }
 
+if (require.main === module) {
+  migrate()
+    .then(() => process.exit(0))
+    .catch((error) => {
+      console.error("Database migration failed:", error.message);
+      process.exit(1);
+    });
+}
+
 module.exports = migrate;

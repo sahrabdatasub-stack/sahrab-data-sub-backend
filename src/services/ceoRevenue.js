@@ -18,6 +18,7 @@ const EARNINGS_CTE = `
     WHERE t.type = 'DATA_PURCHASE'
       AND t.status = 'SUCCESSFUL'
       AND t.refund_of_transaction_id IS NULL
+      AND COALESCE(t.metadata->>'refunded', 'false') <> 'true'
       AND COALESCE(t.metadata->>'company_profit_kobo', '') ~ '^[0-9]+$'
 
     UNION ALL
@@ -33,6 +34,7 @@ const EARNINGS_CTE = `
     WHERE t.type = 'WALLET_FUNDING'
       AND t.status = 'SUCCESSFUL'
       AND t.refund_of_transaction_id IS NULL
+      AND COALESCE(t.metadata->>'refunded', 'false') <> 'true'
       AND le.account_code = 'DEPOSIT_SERVICE_REVENUE'
       AND le.entry_type = 'CREDIT'
     GROUP BY t.id, t.reference, t.created_at

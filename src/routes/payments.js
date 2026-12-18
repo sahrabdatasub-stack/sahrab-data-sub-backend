@@ -3,19 +3,12 @@ const express = require("express");
 const crypto = require("crypto");
 const pool = require("../config/database");
 const authenticateToken = require("../middleware/auth");
+const { requestPaystack } = require("../services/paystack");
 
 const router = express.Router();
 
-const PAYSTACK_BASE_URL = "https://api.paystack.co";
-
-// DEPOSIT SERVICE CHARGE: 1%
-const DEPOSIT_FEE_PERCENT = Number(
-  process.env.DEPOSIT_SERVICE_CHARGE_PERCENT || 1
-);
-
-function getPaystackSecret() {
-  return process.env.PAYSTACK_SECRET_KEY;
-}
+// DEPOSIT SERVICE CHARGE: 0% (APPROVED BUSINESS RULE)
+const DEPOSIT_FEE_PERCENT = 0;
 
 function generateReference() {
   return `SHR-${crypto.randomUUID()}`;
@@ -48,40 +41,6 @@ function getDepositBreakdown(grossKobo) {
     grossKobo,
     feeKobo,
     netKobo: grossKobo - feeKobo
-  };
-}
-
-// PAYSTACK API REQUEST
-async function paystackRequest(path) {
-  const secret = getPaystackSecret();
-
-  if (!secret) {
-    throw new Error("PAYSTACK_NOT_CONFIGURED");
-  }
-
-  const response = await fetch(
-    `${PAYSTACK_BASE_URL}${path}`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${secret}`,
-        Accept: "application/json"
-      },
-      signal: AbortSignal.timeout(20000)
-    }
-  );
-
-  let result = {};
-
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error("INVALID_PAYSTACK_RESPONSE");
-  }
-
-  return {
-    httpStatus: response.status,
-    result
   };
 }
 
@@ -175,6 +134,11 @@ async function creditVerifiedPayment(reference, payment) {
       grossKobo !== feeKobo + netKobo
     ) {
       throw new Error("INVALID_DEPOSIT_METADATA");
+    }
+
+    // Verify the provider reference matches our local transaction.
+    if (String(payment.reference || "") !== String(reference)) {
+      throw new Error("PAYMENT_REFERENCE_MISMATCH");
     }
 
     // Verify the actual amount paid.
@@ -288,12 +252,13 @@ async function creditVerifiedPayment(reference, payment) {
 
 // VERIFY PAYMENT DIRECTLY WITH PAYSTACK
 async function verifyPayment(reference) {
-  const result = await paystackRequest(
+  const { httpStatus, result } = await requestPaystack(
     `/transaction/verify/${encodeURIComponent(reference)}`
   );
 
   if (
-    !result.httpStatus ||
+    httpStatus < 200 ||
+    httpStatus >= 300 ||
     !result.result.status ||
     !result.result.data
   ) {
@@ -323,8 +288,9 @@ async function verifyPayment(reference) {
 
 // INITIALIZE WALLET FUNDING
 router.post("/paystack/initialize", authenticateToken, async (req, res) => {
+  let reference;
   try {
-    if (!getPaystackSecret()) {
+    if (!process.env.PAYSTACK_SECRET_KEY) {
       return res.status(503).json({
         success: false,
         message: "Payment provider is not configured."
@@ -410,7 +376,7 @@ router.post("/paystack/initialize", authenticateToken, async (req, res) => {
       }
     }
 
-    const reference = generateReference();
+    reference = generateReference();
 
     const metadata = {
       purpose: "wallet_funding",
@@ -462,30 +428,14 @@ router.post("/paystack/initialize", authenticateToken, async (req, res) => {
       payload.callback_url = process.env.PAYSTACK_CALLBACK_URL;
     }
 
-    const response = await fetch(
-      `${PAYSTACK_BASE_URL}/transaction/initialize`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${getPaystackSecret()}`,
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(20000)
-      }
+    const { httpStatus, result } = await requestPaystack(
+      "/transaction/initialize",
+      { method: "POST", body: payload }
     );
 
-    let result = {};
-
-    try {
-      result = await response.json();
-    } catch {
-      throw new Error("INVALID_PAYSTACK_INITIALIZATION_RESPONSE");
-    }
-
     if (
-      !response.ok ||
+      httpStatus < 200 ||
+      httpStatus >= 300 ||
       !result.status ||
       !result.data?.authorization_url
     ) {
@@ -539,6 +489,25 @@ router.post("/paystack/initialize", authenticateToken, async (req, res) => {
     });
 
   } catch (error) {
+    if (reference) {
+      await pool.query(
+        `UPDATE transactions
+         SET status='FAILED',
+             updated_at=NOW(),
+             metadata=metadata || $2::jsonb
+         WHERE reference=$1
+           AND status='PENDING'`,
+        [
+          reference,
+          JSON.stringify({
+            initialization_error: true,
+            checked_at: new Date().toISOString()
+          })
+        ]
+      ).catch((updateError) => {
+        console.error("Failed to mark payment initialization failure:", updateError.message);
+      });
+    }
     console.error("Payment initialization error:", error.message);
 
     return res.status(500).json({
@@ -630,7 +599,7 @@ router.get(
 // SECURE PAYSTACK WEBHOOK
 router.post("/paystack/webhook", async (req, res) => {
   try {
-    const secret = getPaystackSecret();
+    const secret = process.env.PAYSTACK_SECRET_KEY;
     const signature = req.headers["x-paystack-signature"];
 
     if (!secret || !signature || !req.rawBody) {
