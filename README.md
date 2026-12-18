@@ -16,12 +16,14 @@ Termii Token API to send and verify OTPs. Configure `TERMII_API_KEY` and
 verification attempts. Staff-created customers must choose a password when
 submitting their OTP to `POST /api/v1/auth/activate`.
 
-MELE is used for data and airtime purchases, 2FAST for airtime-to-cash (A2C),
-and Paystack for wallet funding. Configure `MELE_BASE_URL`, `MELE_API_KEY`,
-and `MELE_SECRET`; an unavailable MELE catalog returns an empty plan list.
-Submit an A2C request at `POST /api/v1/a2c/submit` with a network ID and
-`phone_number`, plus an `Idempotency-Key`; check its provider status at
-`GET /api/v1/a2c/:id/status`. A2C status tracking does not credit wallets.
+MELE provides data and airtime service methods; its data purchase route remains
+disabled until the supplier purchase/status contract is verified. Configure
+`MELE_BASE_URL`, `MELE_API_KEY`, and `MELE_SECRET`; an unavailable catalog
+returns an empty plan list. 2FAST handles airtime-to-cash (A2C), while Paystack
+handles wallet funding. Submit an A2C request at `POST /api/v1/a2c/submit` with
+a network ID and `phone_number`, plus an `Idempotency-Key`; check its provider
+status at `GET /api/v1/a2c/:id/status`. A2C status tracking does not credit
+wallets.
 
 Firebase Admin is used only for FCM push notifications. Configure
 `FIREBASE_SERVICE_ACCOUNT_JSON` and `FIREBASE_PROJECT_ID`; Firebase is not used

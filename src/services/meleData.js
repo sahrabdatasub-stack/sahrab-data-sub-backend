@@ -16,7 +16,7 @@ function getApiKey() {
 
   if (typeof apiKey !== "string" || !apiKey.trim()) {
     throw new MeleDataError(
-      "MELE_DATA_API_KEY is not configured.",
+      "MELE_API_KEY is not configured.",
       "MELE_DATA_NOT_CONFIGURED",
       503
     );
