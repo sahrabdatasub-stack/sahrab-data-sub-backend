@@ -20,6 +20,10 @@ const {
 const router = express.Router();
 
 function createToken(user) {
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET is not configured.");
+  }
+
   return jwt.sign(
     { id: user.id, role: user.role, level: ROLE_LEVELS[user.role] },
     process.env.JWT_SECRET,
@@ -155,7 +159,7 @@ router.post("/register", async (req, res) => {
 });
 
 router.post("/login", async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password } = req.body || {};
 
   if (!email || !password || typeof password !== "string") {
     return res.status(400).json({
@@ -172,14 +176,14 @@ router.post("/login", async (req, res) => {
        WHERE LOWER(email)=$1`,
       [String(email).trim().toLowerCase()]
     );
-    if (result.rows.length === 0) {
+    const user = result.rows[0];
+    if (!user) {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password."
       });
     }
 
-    const user = result.rows[0];
     if (user.status !== "ACTIVE") {
       return res.status(403).json({
         success: false,
@@ -187,7 +191,8 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    if (!await bcrypt.compare(password, user.password_hash)) {
+    const passwordMatches = await bcrypt.compare(password, user.password_hash);
+    if (!passwordMatches) {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password."
@@ -205,10 +210,12 @@ router.post("/login", async (req, res) => {
       user
     });
   } catch (error) {
-    console.error("Login error:", error.message);
+    console.error("LOGIN ERROR:", error);
     return res.status(500).json({
       success: false,
-      message: "Unable to login."
+      message: process.env.NODE_ENV === "production"
+        ? "Unable to login."
+        : error.message
     });
   }
 });

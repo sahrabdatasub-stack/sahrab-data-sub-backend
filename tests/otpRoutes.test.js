@@ -21,6 +21,8 @@ const userId = "11111111-1111-4111-8111-111111111111";
 const email = "customer@example.com";
 const otpCode = "123456";
 let mode;
+let loginUserExists = true;
+let loginUserRole = "CUSTOMER";
 let storedPinHash;
 let userPasswordHash;
 let server;
@@ -34,9 +36,9 @@ function fakeQuery(sql) {
         email,
         phone: "2348031234567",
         password_hash: userPasswordHash,
-        role: "CUSTOMER",
+        role: loginUserRole,
         status: "ACTIVE"
-      }]
+      }].filter(() => loginUserExists)
     };
   }
   if (sql.includes("SELECT id, status")) {
@@ -129,6 +131,7 @@ async function post(path, body) {
 
 test("normal login does not require OTP", async () => {
   mode = "login";
+  loginUserRole = "CUSTOMER";
   const result = await post("/login", {
     email,
     password: "valid-password"
@@ -137,6 +140,46 @@ test("normal login does not require OTP", async () => {
   assert.equal(result.status, 200);
   assert.equal(result.body.success, true);
   assert.ok(result.body.token);
+});
+
+test("CEO login returns a token and CEO user role", async () => {
+  loginUserRole = "CEO";
+  const result = await post("/login", {
+    email,
+    password: "valid-password"
+  });
+  loginUserRole = "CUSTOMER";
+
+  assert.equal(result.status, 200);
+  assert.ok(result.body.token);
+  assert.equal(result.body.user.role, "CEO");
+});
+
+test("login rejects an incorrect password with 401", async () => {
+  const result = await post("/login", {
+    email,
+    password: "wrong-password"
+  });
+
+  assert.equal(result.status, 401);
+});
+
+test("login rejects an unknown user with 401", async () => {
+  loginUserExists = false;
+  const result = await post("/login", {
+    email,
+    password: "valid-password"
+  });
+  loginUserExists = true;
+
+  assert.equal(result.status, 401);
+});
+
+test("login rejects a missing request body with 400", async () => {
+  const result = await post("/login");
+
+  assert.equal(result.status, 400);
+  assert.equal(result.body.message, "Email and password are required.");
 });
 
 test("customer activation accepts the activation-purpose OTP", async () => {
