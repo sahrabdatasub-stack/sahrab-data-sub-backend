@@ -9,10 +9,10 @@ const {
   hashPin,
   verifyPinWithLock
 } = require("../services/accountSecurity");
+const { normalizeNigerianPhone } = require("../services/phone");
 const {
   OTP_PURPOSES,
   OtpError,
-  normalizeNigerianPhone,
   createAndSendOtp,
   verifyOtpWithClient
 } = require("../services/otp");
@@ -126,13 +126,13 @@ router.post("/register", async (req, res) => {
       return res.status(error.status || 503).json({
         success: false,
         code: error.code || "OTP_DELIVERY_UNAVAILABLE",
-        message: "Account created but activation SMS could not be sent. Request a new code."
+        message: "Account created but the activation email could not be sent. Request a new code."
       });
     }
 
     return res.status(201).json({
       success: true,
-      message: "Account created. Enter the SMS code to activate it.",
+      message: "Account created. Enter the email code to activate it.",
       activation_required: true,
       user
     });
@@ -228,8 +228,7 @@ router.post("/activation/request", async (req, res) => {
        FROM users
        WHERE LOWER(email) = $1
          AND role = 'CUSTOMER'
-         AND status IN ('PENDING', 'INACTIVE')
-         AND phone IS NOT NULL`,
+         AND status IN ('PENDING', 'INACTIVE')`,
       [email]
     );
     if (result.rows.length) {
@@ -241,7 +240,7 @@ router.post("/activation/request", async (req, res) => {
     }
     return res.status(202).json({
       success: true,
-      message: "If the account needs activation, an SMS code has been sent."
+      message: "If the account needs activation, an email code has been sent."
     });
   } catch (error) {
     return sendOtpRequestError(
@@ -362,8 +361,7 @@ router.post("/pin/forgot/request", async (req, res) => {
        FROM users
        WHERE LOWER(email) = $1
          AND role = 'CUSTOMER'
-         AND status = 'ACTIVE'
-         AND phone IS NOT NULL`,
+         AND status = 'ACTIVE'`,
       [email]
     );
     if (result.rows.length) {

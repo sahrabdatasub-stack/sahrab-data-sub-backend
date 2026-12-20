@@ -11,10 +11,11 @@ The password is hashed before saving. Do not commit the password.
 ## OTP and wallet withdrawals
 
 Customer registration, customer activation, and forgot-PIN requests use the
-Termii Token API to send and verify OTPs. Configure `TERMII_API_KEY` and
-`TERMII_SENDER_ID=SAHRAB`. OTPs expire after five minutes and allow three
-verification attempts. Staff-created customers must choose a password when
-submitting their OTP to `POST /api/v1/auth/activate`.
+Gmail SMTP service to send OTPs. Configure `EMAIL_USER` and `EMAIL_PASS` with
+the Gmail address and a Google app password, not the normal Gmail password.
+OTP codes are salted and hashed in the database, expire after five minutes, and
+allow three verification attempts. Staff-created customers must choose a
+password when submitting their OTP to `POST /api/v1/auth/activate`.
 
 MELE provides data and airtime service methods; its data purchase route remains
 disabled until the supplier purchase/status contract is verified. Configure

@@ -21,6 +21,7 @@
     "firebase-admin": "^14.7.0",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^10.6.8",
     "pg": "^8.13.1"
   }
 }

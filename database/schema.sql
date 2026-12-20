@@ -254,6 +254,15 @@ ALTER COLUMN code_hash DROP NOT NULL;
 ALTER TABLE user_otps
 ADD COLUMN IF NOT EXISTS provider_pin_id VARCHAR(120);
 
+ALTER TABLE user_otps
+ADD COLUMN IF NOT EXISTS code_salt CHAR(32);
+
+UPDATE user_otps
+SET used_at = NOW()
+WHERE used_at IS NULL
+  AND provider_pin_id IS NOT NULL
+  AND code_salt IS NULL;
+
 UPDATE user_otps
 SET used_at = NOW(),
     code_hash = NULL

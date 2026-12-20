@@ -1,10 +1,14 @@
-const {
-  OtpError,
-  getTermiiApiKey,
-  normalizeNigerianPhone,
-  sendTermiiOtp,
-  verifyTermiiOtp
-} = require("./termii");
+const crypto = require("node:crypto");
+const { sendOTPEmail } = require("./email");
+
+class OtpError extends Error {
+  constructor(message, status = 400, code = "INVALID_OTP") {
+    super(message);
+    this.name = "OtpError";
+    this.status = status;
+    this.code = code;
+  }
+}
 
 const OTP_TTL_MINUTES = 5;
 const OTP_MAX_ATTEMPTS = 3;
@@ -14,7 +18,11 @@ const OTP_PURPOSES = Object.freeze({
   FORGOT_PIN: "FORGOT_PIN"
 });
 
-async function storeOtp(client, userId, purpose) {
+function hashOtp(code, salt) {
+  return crypto.createHash("sha256").update(`${salt}:${code}`).digest("hex");
+}
+
+async function storeOtp(client, userId, purpose, code, salt) {
   const previous = await client.query(
     `SELECT created_at
      FROM user_otps
@@ -42,10 +50,10 @@ async function storeOtp(client, userId, purpose) {
     [userId, purpose]
   );
   const inserted = await client.query(
-    `INSERT INTO user_otps (user_id, purpose, expires_at)
-     VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 minute'))
+    `INSERT INTO user_otps (user_id, purpose, code_hash, code_salt, expires_at)
+     VALUES ($1, $2, $3, $4, NOW() + ($5 * INTERVAL '1 minute'))
      RETURNING id`,
-    [userId, purpose, OTP_TTL_MINUTES]
+    [userId, purpose, hashOtp(code, salt), salt, OTP_TTL_MINUTES]
   );
   return inserted.rows[0].id;
 }
@@ -54,11 +62,10 @@ async function verifyOtpWithClient(
   client,
   userId,
   purpose,
-  code,
-  verifyImpl = verifyTermiiOtp
+  code
 ) {
   const result = await client.query(
-    `SELECT id, provider_pin_id, expires_at, attempts, used_at
+    `SELECT id, code_hash, code_salt, expires_at, attempts, used_at
      FROM user_otps
      WHERE user_id = $1 AND purpose = $2
      ORDER BY created_at DESC
@@ -83,9 +90,22 @@ async function verifyOtpWithClient(
     return { valid: false, code: "OTP_EXPIRED" };
   }
 
-  const valid = otp.provider_pin_id
-    ? await verifyImpl(otp.provider_pin_id, code)
-    : false;
+  const expectedHex = typeof otp.code_hash === "string"
+    ? otp.code_hash.trim()
+    : "";
+  const salt = typeof otp.code_salt === "string"
+    ? otp.code_salt.trim()
+    : "";
+  const expectedHash = /^[a-f0-9]{64}$/i.test(expectedHex)
+    ? Buffer.from(expectedHex, "hex")
+    : Buffer.alloc(0);
+  const suppliedHash = /^[a-f0-9]{32}$/i.test(salt) &&
+      /^\d{6}$/.test(code)
+    ? Buffer.from(hashOtp(code, salt), "hex")
+    : Buffer.alloc(0);
+  const valid = expectedHash.length === suppliedHash.length &&
+    expectedHash.length === 32 &&
+    crypto.timingSafeEqual(expectedHash, suppliedHash);
   if (!valid) {
     const attempts = Number(otp.attempts) + 1;
     await client.query(
@@ -111,14 +131,15 @@ async function verifyOtpWithClient(
 }
 
 async function createAndSendOtp(pool, userId, purpose) {
-  getTermiiApiKey();
   const client = await pool.connect();
   let user;
   let otpId;
+  const otpCode = String(crypto.randomInt(100000, 1000000));
+  const otpSalt = crypto.randomBytes(16).toString("hex");
   try {
     await client.query("BEGIN");
     const result = await client.query(
-      `SELECT id, phone, role, status
+      `SELECT id, email, role, status
        FROM users
        WHERE id = $1
        FOR UPDATE`,
@@ -137,11 +158,11 @@ async function createAndSendOtp(pool, userId, purpose) {
     if (purpose === OTP_PURPOSES.FORGOT_PIN && user.status !== "ACTIVE") {
       throw new OtpError("OTP request is not available.", 404, "OTP_USER_NOT_FOUND");
     }
-    if (!normalizeNigerianPhone(user.phone)) {
-      throw new OtpError("A valid Nigerian phone number is required.", 400, "INVALID_PHONE");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(user.email || ""))) {
+      throw new OtpError("A valid email address is required.", 400, "INVALID_EMAIL");
     }
 
-    otpId = await storeOtp(client, user.id, purpose);
+    otpId = await storeOtp(client, user.id, purpose, otpCode, otpSalt);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -151,19 +172,17 @@ async function createAndSendOtp(pool, userId, purpose) {
   }
 
   try {
-    const pinId = await sendTermiiOtp(user.phone, purpose);
-    await pool.query(
-      `UPDATE user_otps
-       SET provider_pin_id = $1
-       WHERE id = $2 AND used_at IS NULL`,
-      [pinId, otpId]
-    );
+    await sendOTPEmail(user.email, otpCode);
   } catch (error) {
     await pool.query(
       "UPDATE user_otps SET used_at = NOW() WHERE id = $1 AND used_at IS NULL",
       [otpId]
     );
-    throw error;
+    throw new OtpError(
+      "OTP delivery is unavailable.",
+      503,
+      "OTP_DELIVERY_UNAVAILABLE"
+    );
   }
 }
 
@@ -173,9 +192,8 @@ module.exports = {
   OTP_RESEND_COOLDOWN_MS,
   OTP_PURPOSES,
   OtpError,
-  normalizeNigerianPhone,
+  hashOtp,
   storeOtp,
   verifyOtpWithClient,
-  sendTermiiOtp,
   createAndSendOtp
 };

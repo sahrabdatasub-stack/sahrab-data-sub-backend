@@ -12,9 +12,9 @@ const { canManageUser, getVisibleUserIds } = require("../services/userScope");
 const {
   OTP_PURPOSES,
   OtpError,
-  normalizeNigerianPhone,
   createAndSendOtp
 } = require("../services/otp");
+const { normalizeNigerianPhone } = require("../services/phone");
 const {
   dispatchNotification,
   dispatchDashboardUpdate
@@ -275,15 +275,15 @@ router.post("/create-customer", async (req, res) => {
       return res.status(error.status).json({
         success: false,
         code: error.code,
-        message: "Customer created but activation SMS could not be sent. Request a new code."
+        message: "Customer created but the activation email could not be sent. Request a new code."
       });
     }
-    console.error("Customer activation SMS failed:", error.code || "OTP_ERROR");
-    return sendError(res, 503, "Customer created but activation SMS could not be sent.");
+    console.error("Customer activation email failed:", error.code || "OTP_ERROR");
+    return sendError(res, 503, "Customer created but the activation email could not be sent.");
   }
   return res.status(201).json({
     success: true,
-    message: "Customer created. An activation code was sent by SMS.",
+    message: "Customer created. An activation code was sent by email.",
     user: created
   });
 });
