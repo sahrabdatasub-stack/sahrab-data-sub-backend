@@ -15,15 +15,13 @@ const pool = new pg.Pool({
 
 const JWT_SECRET = process.env.JWT_SECRET || "change-this-secret";
 
-// Health check
 app.get("/", (_req, res) => {
   res.json({ success: true, message: "Sahrab Data Sub API is live" });
 });
 
-// Data plans
 app.get("/api/v1/data-plans", async (req, res) => {
   try {
-    const network = req.query.network as string | undefined;
+    const network = req.query.network;
     const result = network
       ? await pool.query(
           "SELECT * FROM public.data_plans WHERE is_active = true AND upper(network) = upper($1) ORDER BY price ASC",
@@ -39,7 +37,6 @@ app.get("/api/v1/data-plans", async (req, res) => {
   }
 });
 
-// Login
 app.post("/api/v1/auth/login", async (req, res) => {
   try {
     const { email, password } = req.body;
