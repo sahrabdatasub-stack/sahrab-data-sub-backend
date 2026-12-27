@@ -3,6 +3,18 @@ import cors from "cors";
 import pg from "pg";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import a2cRouter from "./routes/a2c.js";
+import authRouter from "./routes/auth.js";
+import ceoRouter from "./routes/ceo.js";
+import dashboardRouter from "./routes/dashboard.js";
+import dataRouter from "./routes/data.js";
+import notificationsRouter from "./routes/notifications.js";
+import paymentsRouter from "./routes/payments.js";
+import protectedRouter from "./routes/protected.js";
+import staffRouter from "./routes/staff.js";
+import transactionsRouter from "./routes/transactions.js";
+import usersRouter from "./routes/users.js";
+import walletRouter from "./routes/wallet.js";
 
 const app = express();
 app.use(cors());
@@ -12,8 +24,6 @@ const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
 });
-
-const JWT_SECRET = process.env.JWT_SECRET || "change-this-secret";
 
 app.get("/", (_req, res) => {
   res.json({ success: true, message: "Sahrab Data Sub API is live" });
@@ -65,7 +75,7 @@ app.post("/api/v1/auth/login", async (req, res) => {
 
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
-      JWT_SECRET,
+      process.env.JWT_SECRET,
       { expiresIn: "7d" }
     );
 
@@ -86,6 +96,19 @@ app.post("/api/v1/auth/login", async (req, res) => {
     res.status(500).json({ success: false, message: "Server error" });
   }
 });
+
+app.use("/api/v1/auth", authRouter);
+app.use("/api/v1/a2c", a2cRouter);
+app.use("/api/v1/ceo", ceoRouter);
+app.use("/api/v1/dashboard", dashboardRouter);
+app.use("/api/v1/data", dataRouter);
+app.use("/api/v1/notifications", notificationsRouter);
+app.use("/api/v1/payments", paymentsRouter);
+app.use("/api/v1/protected", protectedRouter);
+app.use("/api/v1/staff", staffRouter);
+app.use("/api/v1/transactions", transactionsRouter);
+app.use("/api/v1/users", usersRouter);
+app.use("/api/v1/wallet", walletRouter);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
