@@ -76,7 +76,8 @@ async function meleRequest(path, options = {}, fetchImpl = globalThis.fetch) {
     );
   }
 
-  if (!response.ok) {
+    if (!response.ok) {
+    console.error("MELE_HTTP", response.status, path, body?.message || body?.error || "");
     throw new MeleDataError(
       "MELE request failed.",
       "MELE_REQUEST_FAILED",
