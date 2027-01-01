@@ -1,5 +1,6 @@
 
-const DEFAULT_MELE_BASE_URL = "https://api.meledata.ng/api/v1/developer";
+const DEFAULT_MELE_BASE_URL = "https://api.meledata.ng";
+const MELE_DEVELOPER_PATH = "/api/v1/developer";
 const REQUEST_TIMEOUT_MS = 20000;
 
 class MeleDataError extends Error {
@@ -45,7 +46,7 @@ async function meleRequest(path, options = {}, fetchImpl = globalThis.fetch) {
     response = await fetchImpl(`${getBaseUrl()}${path}`, {
       ...options,
       headers: {
-        Authorization: `Token ${apiKey}`,
+        Authorization: `Bearer ${apiKey}`,
         Accept: "application/json",
         ...(process.env.MELE_SECRET
           ? { "X-API-Secret": process.env.MELE_SECRET }
@@ -151,13 +152,28 @@ function normalizePlan(plan) {
     );
   }
 
-  const planId = plan.plan_id ?? plan.id;
-  const network = normalizeNetwork(plan.network);
+  const planId = plan.id ?? plan.plan_id;
+  const networkValue =
+    plan.network ??
+    plan.network_name ??
+    plan.network_id ??
+    plan.service?.network ??
+    plan.service?.name;
+  const network = normalizeNetwork(
+    typeof networkValue === "object"
+      ? networkValue.name ?? networkValue.network ?? networkValue.code
+      : networkValue
+  );
   const priceKobo = normalizeNairaPrice(
-    plan.price ?? plan.amount
+    plan.price ?? plan.amount ?? plan.price_naira ?? plan.amount_naira
   );
   const planName = String(
-    plan.plan_name ?? plan.name ?? ""
+    plan.plan_name ??
+    plan.name ??
+    plan.title ??
+    plan.data_size ??
+    plan.size ??
+    (planId === undefined || planId === null ? "" : `Data plan ${planId}`)
   ).trim();
 
   if (
@@ -188,7 +204,7 @@ function normalizePlan(plan) {
 
 async function getWalletBalance(fetchImpl) {
   const body = await meleRequest(
-    "/user",
+    `${MELE_DEVELOPER_PATH}/user`,
     { method: "GET" },
     fetchImpl
   );
@@ -245,7 +261,7 @@ async function buyAirtime({
     );
   }
   return meleRequest(
-    "/airtime",
+    `${MELE_DEVELOPER_PATH}/airtime`,
     {
       method: "POST",
       body: JSON.stringify({
@@ -265,8 +281,8 @@ async function getDataPlans(network, fetchImpl) {
     : null;
 
   const path = normalizedNetwork
-    ? `/data/plans?network=${encodeURIComponent(normalizedNetwork)}`
-    : "/data/plans";
+    ? `${MELE_DEVELOPER_PATH}/data/plans?network=${encodeURIComponent(normalizedNetwork)}`
+    : `${MELE_DEVELOPER_PATH}/data/plans`;
 
   const body = await meleRequest(
     path,
@@ -314,7 +330,7 @@ async function purchaseData({
   }
 
   return meleRequest(
-    "/data",
+    `${MELE_DEVELOPER_PATH}/data`,
     {
       method: "POST",
       body: JSON.stringify({
@@ -338,7 +354,7 @@ async function getDataStatus(reference, fetchImpl) {
   }
 
   return meleRequest(
-    `/data/status?ref=${encodeURIComponent(reference)}`,
+    `${MELE_DEVELOPER_PATH}/data/status?ref=${encodeURIComponent(reference)}`,
     { method: "GET" },
     fetchImpl
   );
