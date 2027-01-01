@@ -4,7 +4,6 @@ const assert = require("node:assert/strict");
 test("the API starts and serves health checks when the database is unavailable", async () => {
   const databasePath = require.resolve("../src/config/database");
   const previousDatabase = require.cache[databasePath];
-  const previousPort = process.env.PORT;
   const database = {
     query: async () => {
       throw new Error("database unavailable");
@@ -18,7 +17,6 @@ test("the API starts and serves health checks when the database is unavailable",
     loaded: true,
     exports: database
   };
-  process.env.PORT = "0";
 
   let app;
   try {
@@ -30,14 +28,9 @@ test("the API starts and serves health checks when the database is unavailable",
       delete require.cache[databasePath];
     }
 
-    if (previousPort === undefined) {
-      delete process.env.PORT;
-    } else {
-      process.env.PORT = previousPort;
-    }
   }
 
-  const server = app.startServer();
+  const server = app.startServer(0);
   try {
     await new Promise((resolve, reject) => {
       server.once("listening", resolve);

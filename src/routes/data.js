@@ -9,8 +9,15 @@ const {
 const {
   getPlans,
   getDataPlans,
-  normalizeNetwork
+  normalizeNetwork,
+  purchaseData,
+  getDataStatus
 } = require("../services/meleData");
+const {
+  DataPurchaseError,
+  submitDataPurchase,
+  settleDataPurchase
+} = require("../services/dataPurchases");
 
 const router = express.Router();
 
@@ -106,14 +113,81 @@ router.get("/quote/:plan_id", authenticateToken, async (req, res) => {
   }
 });
 
-router.post("/purchase", authenticateToken, (req, res) =>
-  res.status(503).json({
-    success: false,
-    code: "PURCHASES_DISABLED",
-    message:
-      "Data purchases are disabled until MELE purchase and transaction-status API contracts are verified."
-  })
-);
+router.post("/purchase", authenticateToken, async (req, res) => {
+  if (String(process.env.DATA_PURCHASES_ENABLED || "").toLowerCase() !== "true") {
+    return res.status(503).json({
+      success: false,
+      code: "PURCHASES_DISABLED",
+      message: "Data purchases are disabled."
+    });
+  }
+
+  const phone = String(req.body?.phone || "").trim();
+  const planId = String(req.body?.plan_id ?? req.body?.plan ?? "").trim();
+  const network = normalizeNetwork(req.body?.network);
+  if (!/^0[789][01]\d{8}$/.test(phone) || !/^\d+$/.test(planId) || !network) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_PURCHASE_REQUEST",
+      message: "Valid phone, numeric plan ID, and network are required."
+    });
+  }
+
+  try {
+    const [plans, rates] = await Promise.all([
+      getDataPlans(network),
+      getDataProfitRates(pool)
+    ]);
+    const plan = plans.find((item) => String(item.plan_id) === planId);
+    const quote = plan && calculateQuote(plan, rates);
+    if (!quote) {
+      return res.status(404).json({
+        success: false,
+        code: "DATA_PLAN_UNAVAILABLE",
+        message: "Data plan unavailable."
+      });
+    }
+
+    const result = await submitDataPurchase(pool, {
+      userId: req.user.id,
+      idempotencyKey: req.headers["idempotency-key"],
+      payload: {
+        phone,
+        plan_id: planId,
+        network,
+        amount_kobo: quote.selling_price_kobo,
+        transaction_pin: req.body?.transaction_pin
+      },
+      purchaseProvider: ({ phone: destination, plan: supplierPlan, network: carrier, requestId }) =>
+        purchaseData({
+          phone: destination,
+          plan: supplierPlan,
+          network: carrier,
+          requestId
+        })
+    });
+    return res.status(result.status === "PENDING" ? 202 : 200).json({
+      success: true,
+      reference: result.reference,
+      status: result.status,
+      amount_naira: result.amount_kobo / 100,
+      duplicate: result.duplicate
+    });
+  } catch (error) {
+    if (error instanceof DataPurchaseError) {
+      return res.status(error.status).json({
+        success: false,
+        code: error.code,
+        message: error.message
+      });
+    }
+    console.error("Data purchase error:", error.code || error.message);
+    return res.status(502).json({
+      success: false,
+      message: "Unable to process data purchase."
+    });
+  }
+});
 
 router.get("/status/:reference", authenticateToken, async (req, res) => {
   const reference = String(req.params.reference || "").trim();
@@ -125,7 +199,7 @@ router.get("/status/:reference", authenticateToken, async (req, res) => {
   }
 
   try {
-    const result = await pool.query(
+    let result = await pool.query(
       `SELECT reference, amount_kobo, status
        FROM transactions
        WHERE reference = $1 AND user_id = $2 AND type = 'DATA_PURCHASE'`,
@@ -136,6 +210,29 @@ router.get("/status/:reference", authenticateToken, async (req, res) => {
         success: false,
         message: "Data purchase not found."
       });
+    }
+
+    if (result.rows[0].status === "PENDING") {
+      try {
+        const supplierResult = await getDataStatus(reference);
+        const body = supplierResult?.data ?? supplierResult;
+        const supplierStatus = String(body?.status ?? body?.state ?? "")
+          .trim()
+          .toUpperCase();
+        if (["SUCCESS", "SUCCESSFUL", "COMPLETED", "COMPLETE"].includes(supplierStatus)) {
+          await settleDataPurchase(pool, reference, "SUCCESSFUL", supplierResult);
+        } else if (["FAILED", "FAILURE", "DECLINED", "REJECTED"].includes(supplierStatus)) {
+          await settleDataPurchase(pool, reference, "FAILED", supplierResult);
+        }
+        result = await pool.query(
+          `SELECT reference, amount_kobo, status
+           FROM transactions
+           WHERE reference = $1 AND user_id = $2 AND type = 'DATA_PURCHASE'`,
+          [reference, req.user.id]
+        );
+      } catch (error) {
+        console.error("MELE data status poll failed:", error.code || "MELE_ERROR");
+      }
     }
 
     const amountKobo = Number(result.rows[0].amount_kobo);

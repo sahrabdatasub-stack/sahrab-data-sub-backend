@@ -3,13 +3,19 @@ const assert = require("node:assert/strict");
 
 const meleData = require("../src/services/meleData");
 
-const originalApiKey = process.env.MELE_DATA_API_KEY;
+const originalApiKey = process.env.MELE_API_KEY;
+const originalLegacyApiKey = process.env.MELE_DATA_API_KEY;
 
 afterEach(() => {
   if (originalApiKey === undefined) {
+    delete process.env.MELE_API_KEY;
+  } else {
+    process.env.MELE_API_KEY = originalApiKey;
+  }
+  if (originalLegacyApiKey === undefined) {
     delete process.env.MELE_DATA_API_KEY;
   } else {
-    process.env.MELE_DATA_API_KEY = originalApiKey;
+    process.env.MELE_DATA_API_KEY = originalLegacyApiKey;
   }
 });
 
@@ -32,9 +38,19 @@ test("catalog requests normalize networks and parse catalog prices", async () =>
     }), { status: 200 });
   });
 
-  assert.match(requestUrl, /network=9mobile$/);
+  console.log("MELE raw first plan object shape (test fixture):", JSON.stringify(Object.keys({
+    id: 17,
+    network: "9mobile",
+    name: "Test plan",
+    price: "100.25",
+    size: "1 GB"
+  })));
+  assert.equal(
+    requestUrl,
+    "https://api.meledata.ng/api/v1/developer/data/plans?network=9mobile"
+  );
   assert.equal(requestOptions.method, "GET");
-  assert.equal(requestOptions.headers.Authorization, "Token unit-test-key");
+  assert.equal(requestOptions.headers.Authorization, "Bearer unit-test-key");
   assert.deepEqual(plans[0], {
     plan_id: "17",
     plan_name: "Test plan",
@@ -64,7 +80,10 @@ test("purchase requests normalize network and send the request reference", async
     });
   });
 
-  assert.equal(requestUrl, `${meleData.MELE_DATA_BASE_URL}/data`);
+  assert.equal(
+    requestUrl,
+    "https://api.meledata.ng/api/v1/developer/data"
+  );
   assert.equal(requestOptions.method, "POST");
   assert.deepEqual(JSON.parse(requestOptions.body), {
     phone: "08030000000",
@@ -145,8 +164,11 @@ test("the public MELE settings and aliases drive catalog requests", async () => 
       return new Response(JSON.stringify({ data: [] }), { status: 200 });
     });
 
-    assert.equal(requestUrl, "https://mele.example/api/data/plans");
-    assert.equal(requestOptions.headers.Authorization, "Token new-api-key");
+    assert.equal(
+      requestUrl,
+      "https://mele.example/api/api/v1/developer/data/plans"
+    );
+    assert.equal(requestOptions.headers.Authorization, "Bearer new-api-key");
     assert.equal(requestOptions.headers["X-API-Secret"], "new-api-secret");
     assert.deepEqual(plans, []);
   } finally {
@@ -198,9 +220,12 @@ test("airtime purchases use MELE and the supplied request reference", async () =
       });
     });
 
-    assert.equal(requestUrl, "https://mele.example/api/airtime");
+    assert.equal(
+      requestUrl,
+      "https://mele.example/api/api/v1/developer/airtime"
+    );
     assert.equal(requestOptions.method, "POST");
-    assert.equal(requestOptions.headers.Authorization, "Token airtime-key");
+    assert.equal(requestOptions.headers.Authorization, "Bearer airtime-key");
     assert.equal(requestOptions.headers["X-API-Secret"], "airtime-secret");
     assert.deepEqual(JSON.parse(requestOptions.body), {
       phone: "08030000000",
@@ -232,7 +257,10 @@ test("getBalance reads the MELE wallet endpoint", async () => {
         data: { balance: "1250.50", currency: "NGN" }
       }), { status: 200 });
     });
-    assert.equal(requestUrl, "https://mele.example/api/user");
+    assert.equal(
+      requestUrl,
+      "https://mele.example/api/api/v1/developer/user"
+    );
     assert.deepEqual(balance, { balance: 1250.5, currency: "NGN" });
   } finally {
     for (const [name, value] of Object.entries(previous)) {
@@ -240,4 +268,39 @@ test("getBalance reads the MELE wallet endpoint", async () => {
       else process.env[name] = value;
     }
   }
+});
+
+test("MELE_API_KEY takes precedence and the legacy alias remains a fallback", async () => {
+  process.env.MELE_API_KEY = "preferred-key";
+  process.env.MELE_DATA_API_KEY = "legacy-key";
+  let authorization;
+  await meleData.getDataPlans(undefined, async (_url, options) => {
+    authorization = options.headers.Authorization;
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  });
+  assert.equal(authorization, "Bearer preferred-key");
+
+  delete process.env.MELE_API_KEY;
+  await meleData.getDataPlans(undefined, async (_url, options) => {
+    authorization = options.headers.Authorization;
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  });
+  assert.equal(authorization, "Bearer legacy-key");
+});
+
+test("plan parser accepts numeric IDs, network aliases, and amount fields", () => {
+  assert.deepEqual(meleData.normalizePlan({
+    plan_id: 546,
+    network_id: "MTN",
+    amount: 500,
+    title: "MTN 500MB SME"
+  }), {
+    plan_id: "546",
+    plan_name: "MTN 500MB SME",
+    network: "mtn",
+    data_size: null,
+    validity: null,
+    supplier_price_naira: 500,
+    supplier_price_kobo: 50000
+  });
 });
